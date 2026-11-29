@@ -1,0 +1,78 @@
+{
+  "suggestions": [
+    {
+      "title": "performLaunchActivity",
+      "symbol": {
+        "type": "METHOD",
+        "range": {
+          "length": 21
+        }
+      },
+      "fileSpec": {
+        "sourceRoot": {
+          "repositoryKey": {
+            "repositoryName": "platform/superproject",
+            "ossProject": "android"
+          },
+          "refSpec": "refs/heads/android-latest-release"
+        },
+        "path": "frameworks/base/core/java/android/app/ActivityThread.java"
+      },
+      "lineNumber": 4414,
+      "match": {
+        "lineNumber": 4414,
+        "lineText": "    private Activity performLaunchActivity(ActivityClientRecord r, Intent customIntent) {\n",
+        "range": {
+          "startIndex": 21,
+          "length": 21
+        }
+      }
+    },
+    {
+      "title": "LogcatFilter.kt",
+      "symbol": {},
+      "fileSpec": {
+        "sourceRoot": {
+          "repositoryKey": {
+            "repositoryName": "platform/tools/adt/idea",
+            "ossProject": "android-studio"
+          },
+          "refSpec": "refs/heads/mirror-goog-studio-main"
+        },
+        "path": "logcat/src/com/android/tools/idea/logcat/filters/LogcatFilter.kt"
+      },
+      "lineNumber": 304,
+      "match": {
+        "lineNumber": 304,
+        "lineText": "        at android.app.ActivityThread.performLaunchActivity(ActivityThread.java:3449)\n",
+        "range": {
+          "startIndex": 38,
+          "length": 21
+        }
+      }
+    },
+    {
+      "title": "sample.txt",
+      "symbol": {},
+      "fileSpec": {
+        "sourceRoot": {
+          "repositoryKey": {
+            "repositoryName": "platform/superproject",
+            "ossProject": "android"
+          },
+          "refSpec": "refs/heads/android-latest-release"
+        },
+        "path": "development/tools/logblame/sample.txt"
+      },
+      "lineNumber": 789,
+      "match": {
+        "lineNumber": 789,
+        "lineText": "\tat android.app.ActivityThread.performLaunchActivity(ActivityThread.java:2768)\n",
+        "range": {
+          "startIndex": 31,
+          "length": 21
+        }
+      }
+    }
+  ]
+}

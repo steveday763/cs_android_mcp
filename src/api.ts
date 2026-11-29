@@ -66,7 +66,7 @@ export interface SuggestResponse {
   suggestions: Array<{
     title: string;
     symbol?: {
-      type: string;
+      type?: string;
     };
     fileSpec: FileSpec;
     lineNumber: number;
@@ -115,7 +115,7 @@ const searchResponseSchema = z.object({
 const suggestResponseSchema = z.object({
   suggestions: z.array(z.object({
     title: z.string(),
-    symbol: z.object({ type: z.string() }).optional(),
+    symbol: z.object({ type: z.string().optional() }).optional(),
     fileSpec: fileSpecSchema,
     lineNumber: z.number(),
     match: z.object({ lineNumber: z.number(), lineText: z.string() }).optional(),

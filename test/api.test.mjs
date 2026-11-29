@@ -1,10 +1,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { getMultipartBoundary } from '@mjackson/multipart-parser';
 import { getFileContents, getSuggestions, searchCode } from '../dist/api.js';
 import { batchResponse, fileResponse, fileSpec } from './fixtures/responses.mjs';
 
 const fileArgs = ['android', 'platform/superproject', 'main', 'example.txt'];
+const mixedSuggestions = JSON.parse(readFileSync(new URL('./fixtures/upstream/mixed-suggestions.json', import.meta.url), 'utf8'));
+
+test('file suggestions with empty symbol metadata remain valid', async t => {
+  t.mock.method(globalThis, 'fetch', async () => batchResponse(mixedSuggestions));
+  const result = await getSuggestions('performLaunchActivity', 3);
+  assert.deepEqual(result.suggestions.map(suggestion => suggestion.title), ['performLaunchActivity', 'LogcatFilter.kt', 'sample.txt']);
+  assert.deepEqual(result.suggestions.map(suggestion => suggestion.symbol), [{ type: 'METHOD' }, {}, {}]);
+});
+
+test('suggestions still reject a non-string symbol type', async t => {
+  const invalid = structuredClone(mixedSuggestions);
+  invalid.suggestions[1].symbol.type = 42;
+  t.mock.method(globalThis, 'fetch', async () => batchResponse(invalid));
+  await assert.rejects(getSuggestions('performLaunchActivity', 3));
+});
 
 for (const content of ['', 'hello\n', 'x'.repeat(120), '123', '<div>source</div>', 'https://example.com\n', '中文\n']) {
   test(`file contents are exact for ${JSON.stringify(content.slice(0, 20))}`, async t => {

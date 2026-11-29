@@ -1,5 +1,8 @@
 import { source, mitLicense } from './source.mjs';
+import { readFileSync } from 'node:fs';
 import { batchResponse, fileResponse, fileSpec } from './responses.mjs';
+
+const mixedSuggestions = JSON.parse(readFileSync(new URL('./upstream/mixed-suggestions.json', import.meta.url), 'utf8'));
 
 // Exercise the real MCP handlers and API parsing without relying on the network.
 globalThis.fetch = async (url, options) => {
@@ -7,6 +10,7 @@ globalThis.fetch = async (url, options) => {
     const body = JSON.parse(options.body.slice(options.body.lastIndexOf('\r\n\r\n') + 4, options.body.lastIndexOf('\r\n--')));
     if (body.queryString === '__error429__') return batchResponse({ error: { code: 429, message: 'Quota exceeded' } }, 429);
     if (body.queryString === '__empty__') return batchResponse({});
+    if (body.queryString === 'performLaunchActivity') return batchResponse(mixedSuggestions);
     if (body.queryString === '__echo__') return batchResponse({ searchResults: [{ fileSearchResult: {
       fileSpec: fileSpec('request.json'),
       snippets: [{ snippetLines: [{ lineNumber: '1', lineText: JSON.stringify(body.searchOptions) }] }],

@@ -2,7 +2,29 @@
 
 `npm run test:live` 顺序运行两个测试文件，共 31 项：4 项覆盖空文件、项目过滤与分页、符号建议和文件不存在的错误，27 项覆盖下面的 license 样本。测试使用命名分支，后端源码变化可能需要同步更新样本预期。遇到 HTTP 429 时应等待后重试，不能将限流结果计为功能通过。
 
-## 2026-11-29 修复验证
+## 2026-11-29 实际使用复核
+
+使用用户重连后的真实 MCP，模拟“查明 Activity 的 `onCreate()` 由谁调用”。源码范围为 Android `platform/superproject` 的 `android-latest-release` 分支。
+
+1. 列出项目后搜索 `performLaunchActivity`，第一页定位到 `ActivityThread.java`，使用返回的令牌读取第二页。
+2. 第二页包含历史堆栈样本，因此继续限定源码路径，确认当前实现的调用链：
+   - [ActivityThread.java:4559](https://cs.android.com/android/platform/superproject/+/android-latest-release:frameworks/base/core/java/android/app/ActivityThread.java) 调用 `Instrumentation.callActivityOnCreate()`。
+   - [Instrumentation.java:1543](https://cs.android.com/android/platform/superproject/+/android-latest-release:frameworks/base/core/java/android/app/Instrumentation.java) 调用 `Activity.performCreate()`。
+   - [Activity.java:9340](https://cs.android.com/android/platform/superproject/+/android-latest-release:frameworks/base/core/java/android/app/Activity.java) 在普通分支中调用 `onCreate(icicle)`。
+3. `contextLines: 0` 的定向搜索只返回匹配行；`includeLicense: true` 返回原文。
+
+| 对比项 | 实测结果 |
+|---|---|
+| `ActivityThread.java` 正文 | 431950 → 431375 字符；仅省略第 1–15 行 Apache 头，区间外逐字一致 |
+| GPL-3.0 license 的完整工具输出 | 32604 → 171 字符，减少 99.48%；正文从 32472 → 39 字符 |
+
+大文件的完整读取仍然较长，实际查调用链时应先用搜索上下文定位。
+
+模拟同时发现：`performLaunchActivity` 的三条建议包含一个方法和两个文件文本命中，后两项的 `symbol` 为 `{}`。此前 schema 错误要求 `symbol.type` 必须存在，导致整次建议失败。现已将该字段改为可选，保留“存在时必须为字符串”的校验；缺失类别的文件命中继续使用显示层已有的 `[FILE]` 标签。[脱敏响应 fixture](../fixtures/upstream/mixed-suggestions.json)用于 API 和 MCP 回归。
+
+修补后 `npm test` 为 71 项通过，Node 20.3.0 下同样 71 项通过；新启动的真实 MCP 已通过该混合建议的定向 live 回归。用户再次重连后，当前 MCP 连接也已返回 `[METHOD] performLaunchActivity`、`[FILE] LogcatFilter.kt` 和 `[FILE] sample.txt`，并走通搜索、翻页与文件读取。本轮实际调用未遇到 HTTP 429。
+
+## 2026-11-29 首次修复验收
 
 - `npm test`：69 项离线回归通过，Node 20.3.0 下也通过；包含真实 streaming 层级、空/短/单行文件、内外层 HTTP 错误、缺失错误说明、multipart 前导 CRLF、参数边界、项目 scope、分页及同源传输协议。
 - 真实后端验收：31 项全部通过。`node --test test/live/contracts.test.mjs` 的 4 项覆盖空文件的工具与资源读取、项目过滤与两页搜索、符号建议和预期 HTTP 404；`node --test test/live/licenses.test.mjs` 的 27 项覆盖 19 个文件样本与 8 个搜索场景。两组测试均无失败、跳过或取消。

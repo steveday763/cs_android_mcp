@@ -45,7 +45,8 @@ test('real pagination stays inside the selected project', { timeout: 45000 }, as
 });
 
 test('real symbol suggestions retain their location', { timeout: 45000 }, async () => {
-  const result = text(await client.callTool({ name: 'suggest_symbols', arguments: { query: 'Activity', maxResults: 3 } }));
+  const result = text(await client.callTool({ name: 'suggest_symbols', arguments: { query: 'performLaunchActivity', maxResults: 3 } }));
+  assert.match(result, /performLaunchActivity/);
   assert.match(result, /Location: (?:android|androidx|android-studio|android-llvm)\//);
   assert.match(result, /Path: .+:\d+/);
 });

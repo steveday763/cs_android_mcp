@@ -112,6 +112,11 @@ test('MCP validates inputs, surfaces errors, and traverses search pages', { time
   assert.equal(empty.content[0].text, 'No results found.');
   const emptySuggestions = await client.callTool({ name: 'suggest_symbols', arguments: { query: '__empty__' } });
   assert.match(emptySuggestions.content[0].text, /No suggestions found/);
+  const suggestions = await client.callTool({ name: 'suggest_symbols', arguments: { query: 'performLaunchActivity', maxResults: 3 } });
+  assert.notEqual(suggestions.isError, true, suggestions.content[0].text);
+  assert.match(suggestions.content[0].text, /\[METHOD\] performLaunchActivity/);
+  assert.match(suggestions.content[0].text, /\[FILE\] LogcatFilter\.kt/);
+  assert.match(suggestions.content[0].text, /\[FILE\] sample\.txt/);
 
   const first = await client.callTool({ name: 'search_android_code', arguments: { query: '__page__' } });
   assert.match(first.content[0].text, /PageOne.java/);
