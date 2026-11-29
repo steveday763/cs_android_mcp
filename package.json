@@ -5,6 +5,9 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "type": "module",
+  "engines": {
+    "node": ">=20.3.0"
+  },
   "bin": {
     "cs-android-mcp": "./dist/index.js"
   },
@@ -14,13 +17,16 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.mjs",
-    "test:live": "npm run build && node --test test/live/*.test.mjs",
+    "test:live": "npm run build && node --test --test-concurrency=1 test/live/*.test.mjs",
     "start": "node dist/index.js",
     "dev": "tsc && node dist/index.js",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0"
+    "@mjackson/multipart-parser": "^0.10.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "http-parser-js": "^0.5.10",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

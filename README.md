@@ -22,6 +22,8 @@ A Model Context Protocol (MCP) server for searching and browsing Android source 
 
 ## Installation
 
+Requires Node.js 20.3 or later.
+
 ### Claude Code
 
 ```bash
@@ -64,11 +66,14 @@ Search for code in Android source repositories.
 
 | Parameter | Required | Description |
 |---|---|---|
-| `query` | Yes | Search query (supports regex, `file:`, `class:`, `function:` operators) |
+| `query` | Yes | Nonempty search query (supports regex, `file:`, `class:`, `function:` operators) |
 | `project` | No | Filter by project: `android`, `androidx`, `android-studio`, `android-llvm` |
-| `pageSize` | No | Number of results (default: 10, max: 50) |
-| `contextLines` | No | Context lines around matches (default: 1) |
+| `pageSize` | No | Integer results per page, 1–50 (default: 10) |
+| `pageToken` | No | Next page token returned by the previous search |
+| `contextLines` | No | Nonnegative safe integer; `0` requests no surrounding context (default: 1) |
 | `includeLicense` | No | Include full license text in snippets (default: `false`) |
+
+Results include files and directories. When `Next page token:` appears, pass that token as `pageToken` with the same query and search parameters to read the next page. The result count describes the current page.
 
 ### get_file_content
 
@@ -104,16 +109,18 @@ Get symbol suggestions for partial queries.
 
 | Parameter | Required | Description |
 |---|---|---|
-| `query` | Yes | Partial query |
-| `maxResults` | No | Max suggestions (default: 7) |
+| `query` | Yes | Nonempty partial query |
+| `maxResults` | No | Positive safe integer, maximum suggestions (default: 7) |
 
 ### list_projects
 
 List all available Android source projects.
 
+Invalid tool arguments and upstream HTTP/API failures return `isError: true` with an error message. Requests have a 30-second deadline and support MCP cancellation. For HTTP 429, wait before trying again; failed requests are not automatically retried. Invalid resource parameters return an MCP invalid-parameters error.
+
 ## Testing
 
-Run `npm test` for offline regression tests, or `npm run test:live` to test against the real Android Code Search backend. The live suite covers file tools, resources, and search snippets in both license modes. See the [sample matrix and recorded results](test/live/README.md).
+Run `npm test` for offline regression tests, or `npm run test:live` to test against the real Android Code Search backend. The live suite covers both license modes, empty files, pagination, project filtering, suggestions, and missing-file errors. Live test files run sequentially. See the [license sample matrix and historical results](test/live/README.md) and [live contract tests](test/live/contracts.test.mjs).
 
 ## License
 

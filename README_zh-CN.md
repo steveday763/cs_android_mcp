@@ -22,6 +22,8 @@
 
 ## 安装
 
+需要 Node.js 20.3 或更高版本。
+
 ### Claude Code
 
 ```bash
@@ -64,11 +66,14 @@ cs-android-mcp
 
 | 参数 | 必填 | 说明 |
 |---|---|---|
-| `query` | 是 | 搜索查询（支持正则、`file:`、`class:`、`function:` 等操作符） |
+| `query` | 是 | 非空搜索查询（支持正则、`file:`、`class:`、`function:` 等操作符） |
 | `project` | 否 | 按项目过滤：`android`、`androidx`、`android-studio`、`android-llvm` |
-| `pageSize` | 否 | 返回结果数量（默认 10，最大 50） |
-| `contextLines` | 否 | 匹配行的上下文行数（默认 1） |
+| `pageSize` | 否 | 每页结果数，1–50 的整数（默认 10） |
+| `pageToken` | 否 | 上一次搜索返回的下一页令牌 |
+| `contextLines` | 否 | 非负安全整数，`0` 表示不请求上下文（默认 1） |
 | `includeLicense` | 否 | 在搜索片段中保留完整 license（默认 `false`） |
+
+结果包含文件和目录。出现 `Next page token:` 时，将该令牌作为 `pageToken` 传入，保持查询和其他搜索参数不变，即可读取下一页。结果数量表示当前页的命中数。
 
 ### get_file_content
 
@@ -104,16 +109,18 @@ cs-android-mcp
 
 | 参数 | 必填 | 说明 |
 |---|---|---|
-| `query` | 是 | 部分查询字符串 |
-| `maxResults` | 否 | 最大建议数量（默认 7） |
+| `query` | 是 | 非空的部分查询字符串 |
+| `maxResults` | 否 | 正安全整数，表示最大建议数量（默认 7） |
 
 ### list_projects
 
 列出所有可搜索的 Android 源码项目。
 
+工具参数无效或后端 HTTP/API 请求失败时，返回 `isError: true` 和错误说明。请求超时为 30 秒，支持 MCP 取消。遇到 HTTP 429 时稍后重试；服务不会自动重试失败请求。资源 URI 参数无效时返回 MCP 参数错误。
+
 ## 测试
 
-`npm test` 运行离线回归测试，`npm run test:live` 连接真实 Android Code Search 后端，验证文件工具、资源读取和搜索片段的两种 license 模式。详见[样本列表和实测结果](test/live/README.md)。
+`npm test` 运行离线回归测试，`npm run test:live` 连接真实 Android Code Search 后端，覆盖两种 license 模式、空文件、分页、项目过滤、符号建议和文件不存在的错误。真实后端测试文件按顺序运行。详见[license 样本和历史实测结果](test/live/README.md)及[真实后端契约测试](test/live/contracts.test.mjs)。
 
 ## 许可证
 

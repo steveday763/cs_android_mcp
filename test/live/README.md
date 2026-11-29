@@ -1,4 +1,18 @@
-# Live license validation
+# 真实后端验证
+
+`npm run test:live` 顺序运行两个测试文件，共 31 项：4 项覆盖空文件、项目过滤与分页、符号建议和文件不存在的错误，27 项覆盖下面的 license 样本。测试使用命名分支，后端源码变化可能需要同步更新样本预期。遇到 HTTP 429 时应等待后重试，不能将限流结果计为功能通过。
+
+## 2026-11-29 修复验证
+
+- `npm test`：69 项离线回归通过，Node 20.3.0 下也通过；包含真实 streaming 层级、空/短/单行文件、内外层 HTTP 错误、缺失错误说明、multipart 前导 CRLF、参数边界、项目 scope、分页及同源传输协议。
+- 本次采集的原始响应回放：两页搜索、建议、空搜索和 Java 文件均通过；文件正文为 1898 字节。回放验证响应解析，不代替新的真实调用。
+- 直接 API 调用曾取得 1898 字节 Java 文件，以及 `kernel/superproject` 的 `common-android-mainline:build/kernel/init/__init__.py` 空文件（0 字节、`text/x-python`）。
+- 官网当前前端使用 `cs.android.com` 同源入口：搜索和建议为 batch，文件为直接传 HTTP headers 的 RPC。客户端已按真实浏览器请求更新，旧 clients6 地址和跨域 `$httpHeaders` 查询封装不再使用。
+- 完整 MCP live 验收尚未通过。Windows 浏览器可搜索和打开文件，Windows 与 WSL 的公网 IPv4 对照一致。同一 batch 请求在 Windows curl 曾返回 200；后续严格对照中两端均被 302 重定向至 Google 验证页，Linux Chrome 也出现过先 200、后 302。现象会随时间或请求上下文变化，不能据此认定两端出口不同。按用户判断，本轮不再继续调查网络信誉问题，具体触发原因仍未确认。
+
+以下保留上游 2026-09-14 的样本、结果和复现命令，数值属于该次历史运行。
+
+## 2026-09-14 上游实测
 
 This run connected the compiled MCP server over stdio to the real Android Code Search backend at `grimoireoss-pa.clients6.google.com`.
 

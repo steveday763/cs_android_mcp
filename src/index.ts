@@ -6,11 +6,15 @@
 
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
+  ErrorCode,
+  McpError,
+  type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 
 import {
@@ -19,7 +23,6 @@ import {
   getFileContents,
   getAvailableProjects,
   type SearchResponse,
-  type FileSpec,
 } from './api.js';
 import { compactLicenses, compactLicenseLines } from './license.js';
 
@@ -42,10 +45,7 @@ const server = new Server(
   }
 );
 
-// List available tools
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return {
-    tools: [
+const tools: Tool[] = [
       {
         name: 'search_android_code',
         description: 'Search for code in Android source repositories (cs.android.com). Returns matching files and code snippets.',
@@ -54,6 +54,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           properties: {
             query: {
               type: 'string',
+              minLength: 1,
               description: 'Search query. Supports regex and special operators like file:, class:, function:, etc.',
             },
             project: {
@@ -62,12 +63,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               enum: ['android', 'androidx', 'android-studio', 'android-llvm'],
             },
             pageSize: {
-              type: 'number',
-              description: 'Number of results to return (default: 10, max: 50)',
+              type: 'integer',
+              minimum: 1,
+              maximum: 50,
+              description: 'Number of results per page (1-50, default: 10)',
               default: 10,
             },
+            pageToken: {
+              type: 'string',
+              description: 'Next page token returned by a previous search. Keep the query and other search parameters unchanged.',
+            },
             contextLines: {
-              type: 'number',
+              type: 'integer',
+              minimum: 0,
+              maximum: Number.MAX_SAFE_INTEGER,
               description: 'Number of context lines around matches (default: 1)',
               default: 1,
             },
@@ -89,14 +98,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             repository: {
               type: 'string',
+              minLength: 1,
               description: 'Repository name (e.g., platform/superproject/main, platform/frameworks/support)',
             },
             branch: {
               type: 'string',
+              minLength: 1,
               description: 'Branch name (e.g., main, master, androidx-main)',
             },
             path: {
               type: 'string',
+              minLength: 1,
               description: 'File path within the repository',
             },
             includeLicense: includeLicenseParameter,
@@ -112,10 +124,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           properties: {
             query: {
               type: 'string',
+              minLength: 1,
               description: 'Partial query to get suggestions for',
             },
             maxResults: {
-              type: 'number',
+              type: 'integer',
+              minimum: 1,
+              maximum: Number.MAX_SAFE_INTEGER,
               description: 'Maximum number of suggestions (default: 7)',
               default: 7,
             },
@@ -131,32 +146,51 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           properties: {},
         },
       },
-    ],
-  };
-});
+];
+
+const schemaValidator = new AjvJsonSchemaValidator();
+const argumentValidators = new Map(tools.map(tool => [
+  tool.name,
+  schemaValidator.getValidator<Record<string, unknown>>(tool.inputSchema),
+]));
+
+server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
+
+function validateArguments(name: string, args: Record<string, unknown>): void {
+  const validate = argumentValidators.get(name);
+  if (validate) {
+    const result = validate(args);
+    if (!result.valid) throw new Error(`Invalid arguments for ${name}: ${result.errorMessage}`);
+  }
+}
 
 // Handle tool calls
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
+server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
+  const { name } = request.params;
+  const args = request.params.arguments ?? {};
 
   try {
+    validateArguments(name, args);
     switch (name) {
       case 'search_android_code': {
-        const query = args?.query as string;
-        const project = args?.project as string | undefined;
-        const pageSize = Math.min((args?.pageSize as number) || 10, 50);
-        const contextLines = (args?.contextLines as number) || 1;
+        const query = args.query as string;
+        const project = args.project as string | undefined;
+        const pageSize = (args.pageSize as number | undefined) ?? 10;
+        const contextLines = (args.contextLines as number | undefined) ?? 1;
+        const pageToken = args.pageToken as string | undefined;
 
         const repositoryScope = project ? { ossProject: project } : {};
 
         const response: SearchResponse = await searchCode({
           query,
           pageSize,
+          pageToken,
           numberOfContextLines: contextLines,
           repositoryScope,
+          signal,
         });
 
-        const results = formatSearchResults(response, args?.includeLicense === true);
+        const results = formatSearchResults(response, args.includeLicense === true);
         return {
           content: [
             {
@@ -166,14 +200,13 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           ],
         };
       }
-
       case 'get_file_content': {
         const project = args?.project as string;
         const repository = args?.repository as string;
         const branch = args?.branch as string;
         const path = args?.path as string;
 
-        const response = await getFileContents(project, repository, branch, path);
+        const response = await getFileContents(project, repository, branch, path, signal);
         const content = compactLicenses(response.content, path, args?.includeLicense === true);
 
         return {
@@ -188,9 +221,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
       case 'suggest_symbols': {
         const query = args?.query as string;
-        const maxResults = (args?.maxResults as number) || 7;
+        const maxResults = (args.maxResults as number | undefined) ?? 7;
 
-        const response = await getSuggestions(query, maxResults);
+        const response = await getSuggestions(query, maxResults, signal);
 
         const suggestions = response.suggestions.map((s, i) => {
           const symbolType = s.symbol?.type || 'FILE';
@@ -283,12 +316,12 @@ server.setRequestHandler(ListResourcesRequestSchema, async () => {
 });
 
 // Read resource
-server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+server.setRequestHandler(ReadResourceRequestSchema, async (request, { signal }) => {
   const uri = request.params.uri;
 
   const { project, repository, branch, path, includeLicense } = parseAndroidResourceUri(uri);
 
-  const response = await getFileContents(project, repository, branch, path);
+  const response = await getFileContents(project, repository, branch, path, signal);
 
   return {
     contents: [
@@ -322,11 +355,11 @@ function parseAndroidResourceUri(uri: string): {
   try {
     url = new URL(uri);
   } catch {
-    throw new Error(`Invalid resource URI: ${uri}`);
+    throw new McpError(ErrorCode.InvalidParams, `Invalid resource URI: ${uri}`);
   }
 
   if (url.protocol !== 'android:' || url.hostname !== 'source') {
-    throw new Error(`Invalid resource URI: ${uri}`);
+    throw new McpError(ErrorCode.InvalidParams, `Invalid resource URI: ${uri}`);
   }
 
   const project = url.searchParams.get('project');
@@ -335,19 +368,29 @@ function parseAndroidResourceUri(uri: string): {
   const path = url.searchParams.get('path');
 
   if (!project || !repository || !branch || !path) {
-    throw new Error(`Invalid resource URI: ${uri}`);
+    throw new McpError(ErrorCode.InvalidParams, `Invalid resource URI: ${uri}`);
   }
 
-  return { project, repository, branch, path, includeLicense: url.searchParams.get('includeLicense') === 'true' };
+  const licenseParameter = url.searchParams.get('includeLicense');
+  if (licenseParameter !== null && licenseParameter !== 'true' && licenseParameter !== 'false') {
+    throw new McpError(ErrorCode.InvalidParams, 'includeLicense must be true or false');
+  }
+  const parameters = { project, repository, branch, path, includeLicense: licenseParameter === 'true' };
+  try {
+    validateArguments('get_file_content', parameters);
+  } catch (error) {
+    throw new McpError(ErrorCode.InvalidParams, error instanceof Error ? error.message : String(error));
+  }
+  return parameters;
 }
 
 function formatSearchResults(response: SearchResponse, includeLicense = false): string {
-  if (!response.searchResults || response.searchResults.length === 0) {
-    return 'No results found.';
-  }
+  const pagination = response.nextPageToken
+    ? `\n\nNext page token: ${response.nextPageToken}\nCall search_android_code with this pageToken and the same query and search parameters to continue.`
+    : '';
 
   const results = response.searchResults.map((result, index) => {
-    const fileResult = result.fileSearchResult;
+    const fileResult = result.fileSearchResult ?? result.directorySearchResult;
     if (!fileResult) return '';
 
     const fileSpec = fileResult.fileSpec;
@@ -356,13 +399,14 @@ function formatSearchResults(response: SearchResponse, includeLicense = false): 
     const branch = fileSpec.sourceRoot.refSpec.replace('refs/heads/', '');
     const path = fileSpec.path;
 
-    let output = `## ${index + 1}. ${path}\n`;
+    const displayPath = result.directorySearchResult ? `${path.endsWith('/') ? path : path + '/'} (directory)` : path;
+    let output = `## ${index + 1}. ${displayPath}\n`;
     output += `**Project:** ${project} | **Repository:** ${repo} | **Branch:** ${branch}\n`;
     output += `**URL:** https://cs.android.com/${project}/${repo}/+/${branch}:${path}\n\n`;
 
-    if (fileResult.snippets && fileResult.snippets.length > 0) {
+    if (result.fileSearchResult?.snippets?.length) {
       output += '```\n';
-      for (const snippet of fileResult.snippets) {
+      for (const snippet of result.fileSearchResult.snippets) {
         for (const line of compactLicenseLines(snippet.snippetLines, path, includeLicense)) {
           output += `${line.lineNumber}: ${line.lineText}\n`;
         }
@@ -373,7 +417,8 @@ function formatSearchResults(response: SearchResponse, includeLicense = false): 
     return output;
   }).filter(Boolean);
 
-  return `# Search Results\n\nFound ${response.searchResults.length} results\n\n${results.join('\n---\n\n')}`;
+  if (results.length === 0) return 'No results found.' + pagination;
+  return `# Search Results\n\nFound ${results.length} results on this page\n\n${results.join('\n---\n\n')}${pagination}`;
 }
 
 // Start the server

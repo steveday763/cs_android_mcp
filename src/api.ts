@@ -3,8 +3,13 @@
  * Reverse-engineered from cs.android.com
  */
 
-const API_BASE = 'https://grimoireoss-pa.clients6.google.com';
+import { getMultipartBoundary, parseMultipart } from '@mjackson/multipart-parser';
+import { HTTPParser } from 'http-parser-js';
+import { z } from 'zod';
+
+const API_BASE = 'https://cs.android.com';
 const API_KEY = 'AIzaSyD1ZDuAdU_IZqa3Wscr053WydRT7FoJdmQ';
+const REQUEST_TIMEOUT_MS = 30_000;
 
 export interface SearchOptions {
   query: string;
@@ -12,6 +17,7 @@ export interface SearchOptions {
   pageToken?: string;
   repositoryScope?: RepositoryScope;
   numberOfContextLines?: number;
+  signal?: AbortSignal;
 }
 
 export interface RepositoryScope {
@@ -42,6 +48,10 @@ export interface SearchResult {
       }>;
     }>;
   };
+  directorySearchResult?: {
+    fileSpec: FileSpec;
+    childEntries?: Array<{ path: string; type: string }>;
+  };
   resultToken?: string;
 }
 
@@ -49,6 +59,7 @@ export interface SearchResponse {
   searchResults: SearchResult[];
   nextPageToken?: string;
   totalResults?: number;
+  estimatedResultCount?: string;
 }
 
 export interface SuggestResponse {
@@ -72,6 +83,98 @@ export interface FileContentResponse {
   size?: string;
 }
 
+const fileSpecSchema = z.object({
+  sourceRoot: z.object({
+    repositoryKey: z.object({ repositoryName: z.string(), ossProject: z.string() }),
+    refSpec: z.string(),
+  }),
+  path: z.string(),
+  type: z.string().optional(),
+});
+const searchResponseSchema = z.object({
+  searchResults: z.array(z.object({
+    fileSearchResult: z.object({
+      fileSpec: fileSpecSchema,
+      snippets: z.array(z.object({
+        snippetLines: z.array(z.object({
+          lineText: z.string().nullish().transform(text => text ?? ''),
+          lineNumber: z.string(),
+        })).default([]),
+      })).optional(),
+    }).optional(),
+    directorySearchResult: z.object({
+      fileSpec: fileSpecSchema,
+      childEntries: z.array(z.object({ path: z.string(), type: z.string() })).optional(),
+    }).optional(),
+    resultToken: z.string().optional(),
+  })).default([]),
+  nextPageToken: z.string().optional(),
+  totalResults: z.number().optional(),
+  estimatedResultCount: z.string().optional(),
+});
+const suggestResponseSchema = z.object({
+  suggestions: z.array(z.object({
+    title: z.string(),
+    symbol: z.object({ type: z.string() }).optional(),
+    fileSpec: fileSpecSchema,
+    lineNumber: z.number(),
+    match: z.object({ lineNumber: z.number(), lineText: z.string() }).optional(),
+  })).default([]),
+});
+const apiErrorSchema = z.object({ error: z.object({ message: z.string().optional(), code: z.number().optional(), status: z.string().optional() }) });
+
+function parseJson(text: string): unknown {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error('Invalid Android Code Search response: expected JSON');
+  }
+  if (payload !== null && typeof payload === 'object' && Object.hasOwn(payload, 'error')) {
+    const error = apiErrorSchema.safeParse(payload);
+    const detail = error.success ? error.data.error : undefined;
+    throw new Error(`Android Code Search API error ${detail?.code ?? detail?.status ?? 'unknown'}: ${detail?.message ?? 'Backend returned an error'}`);
+  }
+  return payload;
+}
+
+async function checkStatus(response: Response): Promise<Response> {
+  if (!response.ok) {
+    let message = response.statusText;
+    const error = apiErrorSchema.safeParse(await response.json().catch(() => undefined));
+    if (error.success) message = error.data.error.message ?? error.data.error.status ?? message;
+    throw new Error(`Android Code Search HTTP ${response.status}${message ? `: ${message}` : ''}`);
+  }
+  return response;
+}
+
+async function request(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return checkStatus(await fetch(url, {
+    ...init,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  }));
+}
+
+function parseHttpResponse(bytes: Uint8Array): Response {
+  const parser = new HTTPParser(HTTPParser.RESPONSE);
+  const headers = new Headers();
+  const chunks: Buffer[] = [];
+  let status = 0;
+  let messages = 0;
+  parser[HTTPParser.kOnHeadersComplete] = info => {
+    status = info.statusCode;
+    for (let i = 0; i < info.headers.length; i += 2) headers.append(info.headers[i], info.headers[i + 1]);
+  };
+  parser[HTTPParser.kOnBody] = (chunk, offset, length) => chunks.push(chunk.subarray(offset, offset + length));
+  parser[HTTPParser.kOnMessageComplete] = () => { messages++; };
+  const parsed = parser.execute(Buffer.from(bytes));
+  if (parsed instanceof Error || parser.finish() instanceof Error || messages !== 1 || status < 200 || status > 599) {
+    throw new Error('Invalid Android Code Search batch HTTP response');
+  }
+  return new Response(Buffer.concat(chunks).toString('utf8'), { status, headers });
+}
+
 function generateBoundary(): string {
   return 'batch' + Math.random().toString().slice(2);
 }
@@ -84,30 +187,37 @@ function generateActionId(): string {
   return Math.random().toString(36).slice(2, 14);
 }
 
-async function batchRequest(endpoint: string, body: object): Promise<any> {
+const sessionId = generateSessionId();
+
+async function batchRequest(endpoint: string, body: object, signal?: AbortSignal): Promise<unknown> {
   const boundary = generateBoundary();
-  const sessionId = generateSessionId();
   const actionId = generateActionId();
 
-  const innerRequest = `POST ${endpoint}?alt=json&key=${API_KEY}
-sessionid: ${sessionId}
-actionid: ${actionId}
-X-JavaScript-User-Agent: google-api-javascript-client/1.1.0
-X-Requested-With: XMLHttpRequest
-Content-Type: application/json
-X-Goog-Encode-Response-If-Executable: base64
+  const innerRequest = [
+    `POST ${endpoint}?alt=json&key=${API_KEY}`,
+    'x-dos-behavior: Embed',
+    `sessionId: ${sessionId}`,
+    `actionId: ${actionId}`,
+    'X-JavaScript-User-Agent: google-api-javascript-client/1.1.0',
+    'X-Requested-With: XMLHttpRequest',
+    'Content-Type: application/json',
+    'X-Goog-Encode-Response-If-Executable: base64',
+    '',
+    JSON.stringify(body),
+  ].join('\r\n');
 
-${JSON.stringify(body)}`;
-
-  const multipartBody = `--${boundary}
-Content-Type: application/http
-Content-Transfer-Encoding: binary
-Content-ID: <${boundary}+gapiRequest@googleapis.com>
-
-${innerRequest}
---${boundary}--`;
-
-  const response = await fetch(`${API_BASE}/batch?$ct=multipart/mixed;%20boundary=${boundary}`, {
+  const multipartBody = [
+    `--${boundary}`,
+    'Content-Type: application/http',
+    'Content-Transfer-Encoding: binary',
+    `Content-ID: <${boundary}+gapiRequest@googleapis.com>`,
+    '',
+    innerRequest,
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+  const contentType = encodeURIComponent(`multipart/mixed; boundary=${boundary}`);
+  const response = await request(`${API_BASE}/batch?%24ct=${contentType}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'text/plain; charset=UTF-8',
@@ -115,40 +225,44 @@ ${innerRequest}
       'Referer': 'https://cs.android.com/',
     },
     body: multipartBody,
-  });
+  }, signal);
 
-  const responseText = await response.text();
-
-  // Parse multipart response to extract JSON
-  const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-  if (jsonMatch) {
-    return JSON.parse(jsonMatch[0]);
+  const responseBoundary = getMultipartBoundary(response.headers.get('content-type') ?? '');
+  if (!responseBoundary) throw new Error('Invalid Android Code Search batch response: missing multipart boundary');
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  // Google prepends CRLF before the initial MIME delimiter; this parser starts
+  // at the delimiter itself. Keep the actual multipart parsing in the library.
+  const start = bytes[0] === 13 && bytes[1] === 10 ? 2 : 0;
+  const parts = [...parseMultipart(bytes.subarray(start), {
+    boundary: responseBoundary,
+    maxFileSize: Infinity,
+  })];
+  if (parts.length !== 1 || parts[0].mediaType !== 'application/http') {
+    throw new Error('Invalid Android Code Search batch response: expected one application/http part');
   }
-
-  throw new Error('Failed to parse response');
+  const inner = await checkStatus(parseHttpResponse(parts[0].bytes));
+  return parseJson(await inner.text());
 }
 
-async function grpcRequest(service: string, method: string, body: any[]): Promise<any> {
-  const url = `${API_BASE}/$rpc/${service}/${method}?$httpHeaders=` +
-    encodeURIComponent([
-      `X-Goog-Api-Key:${API_KEY}`,
-      'X-Goog-Api-Client:grpc-web/1.0.0 grimoire/1.0.0',
-      'X-Server-Timeout:60',
-      'Content-Type:application/json+protobuf',
-      'X-User-Agent:grpc-web-javascript/0.1',
-    ].join('\r\n'));
+async function grpcRequest(service: string, method: string, body: unknown[], signal?: AbortSignal): Promise<unknown> {
+  const url = `${API_BASE}/$rpc/${service}/${method}`;
 
-  const response = await fetch(url, {
+  const response = await request(url, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+      'Content-Type': 'application/json+protobuf',
+      'X-Goog-Api-Key': API_KEY,
+      'X-Goog-Api-Client': 'grpc-web/1.0.0 grimoire/1.0.0',
+      'X-Server-Timeout': '60',
+      'X-User-Agent': 'grpc-web-javascript/0.1',
+      'X-DoS-Behavior': 'Embed',
       'Origin': 'https://cs.android.com',
       'Referer': 'https://cs.android.com/',
     },
     body: JSON.stringify(body),
-  });
+  }, signal);
 
-  return response.json();
+  return parseJson(await response.text());
 }
 
 /**
@@ -165,7 +279,10 @@ export async function searchCode(options: SearchOptions): Promise<SearchResponse
       pageSize: options.pageSize ?? 10,
       pageToken: options.pageToken ?? '',
       pathPrefix: '',
-      repositoryScope: options.repositoryScope ?? {},
+      repositoryScope: options.repositoryScope?.ossProject || options.repositoryScope?.repositoryName ? { root: {
+        ossProject: options.repositoryScope.ossProject,
+        repositoryName: options.repositoryScope.repositoryName,
+      } } : {},
       retrieveMultibranchResults: true,
       savedQuery: '',
       scoringModel: '',
@@ -179,20 +296,13 @@ export async function searchCode(options: SearchOptions): Promise<SearchResponse
     },
   };
 
-  const response: SearchResponse = await batchRequest('/v1/contents/search', body);
-  // Protobuf JSON omits empty strings, including the text of blank source lines.
-  for (const result of response.searchResults ?? []) {
-    for (const snippet of result.fileSearchResult?.snippets ?? []) {
-      for (const line of snippet.snippetLines) line.lineText ??= '';
-    }
-  }
-  return response;
+  return searchResponseSchema.parse(await batchRequest('/v1/contents/search', body, options.signal));
 }
 
 /**
  * Get search suggestions
  */
-export async function getSuggestions(query: string, maxSuggestions = 7): Promise<SuggestResponse> {
+export async function getSuggestions(query: string, maxSuggestions = 7, signal?: AbortSignal): Promise<SuggestResponse> {
   const body = {
     queryString: query,
     suggestOptions: {
@@ -207,7 +317,7 @@ export async function getSuggestions(query: string, maxSuggestions = 7): Promise
     },
   };
 
-  return batchRequest('/v1/contents/suggest', body);
+  return suggestResponseSchema.parse(await batchRequest('/v1/contents/suggest', body, signal));
 }
 
 /**
@@ -217,7 +327,8 @@ export async function getFileContents(
   ossProject: string,
   repositoryName: string,
   branch: string,
-  filePath: string
+  filePath: string,
+  signal?: AbortSignal
 ): Promise<FileContentResponse> {
   const body = [
     [
@@ -232,147 +343,31 @@ export async function getFileContents(
     1,    // include content
     null,
     1,    // include metadata
-    null,
-    null,
-    null,
-    null,
-    1,    // include rendered HTML
   ];
 
   const response = await grpcRequest(
     'devtools.grimoire.FileService',
     'GetContentsStreaming',
-    body
+    body,
+    signal
   );
 
-  // Parse the gRPC response
-  // Response structure: [[[null, [metadata], content, size, null, [html]]]]
-  // The content is a string that contains the actual source code
-  try {
-    if (Array.isArray(response) && response[0]) {
-      const outerArray = response[0];
-      if (Array.isArray(outerArray) && outerArray[0]) {
-        const fileDataArray = outerArray[0];
-        // fileDataArray structure: [null, [metadata], "content string", "size", ...]
-
-        // Find the content - it's the first long string with newlines (source code)
-        let content = '';
-        let size = '0';
-        let mimeType = 'text/plain';
-
-        for (let i = 0; i < fileDataArray.length; i++) {
-          const item = fileDataArray[i];
-
-          // Extract MIME type from metadata array
-          if (Array.isArray(item) && item[1] && Array.isArray(item[1])) {
-            const metadata = item[1];
-            if (typeof metadata[0] === 'string' && metadata[0].startsWith('text/')) {
-              mimeType = metadata[0];
-            }
-          }
-
-          // The content is a string with newlines (source code)
-          if (typeof item === 'string') {
-            if (item.includes('\n') && item.length > 100 && !item.startsWith('<div') && !item.startsWith('http')) {
-              content = item;
-            } else if (/^\d+$/.test(item)) {
-              size = item;
-            }
-          }
-        }
-
-        if (content) {
-          return { content, mimeType, size };
-        }
-      }
-    }
-  } catch (e) {
-    // Fall through to deep search
+  // GetContentsStreaming: [messages], first message[1] holds the file data;
+  // subsequent messages add metadata. Protobuf omits zero sizes/empty content.
+  const messages = z.tuple([z.array(z.array(z.unknown())).min(1)]).rest(z.unknown()).parse(response)[0];
+  const file = z.tuple([
+    z.unknown(),
+    z.tuple([z.string().min(1)]).rest(z.unknown()),
+    z.string().nullish(),
+    z.string().regex(/^\d+$/).nullish(),
+  ]).rest(z.unknown()).parse(messages[0][1]);
+  const content = file[2] ?? '';
+  const size = file[3] ?? '0';
+  if (BigInt(size) !== BigInt(Buffer.byteLength(content))) {
+    throw new Error('Invalid Android Code Search file response: content size does not match metadata');
   }
-
-  // Fallback: deep search for content
-  return {
-    content: extractContentFromResponse(response),
-    mimeType: extractMimeType(response),
-    size: extractSize(response),
-  };
-}
-
-function findStringContent(arr: any[]): string {
-  for (const item of arr) {
-    if (typeof item === 'string' && item.length > 100) {
-      return item;
-    }
-    if (Array.isArray(item)) {
-      const found = findStringContent(item);
-      if (found) return found;
-    }
-  }
-  return '';
-}
-
-function extractContentFromResponse(response: any): string {
-  // Deep search for the content string in the response
-  const jsonStr = JSON.stringify(response);
-
-  // Look for the actual source code content
-  // It's usually a long string with newlines
-  function searchForContent(obj: any): string {
-    if (typeof obj === 'string' && obj.includes('\n') && obj.length > 50) {
-      // Check if it looks like source code (not HTML)
-      if (!obj.startsWith('<div') && !obj.startsWith('http')) {
-        return obj;
-      }
-    }
-    if (Array.isArray(obj)) {
-      for (const item of obj) {
-        const found = searchForContent(item);
-        if (found) return found;
-      }
-    }
-    if (obj && typeof obj === 'object') {
-      for (const value of Object.values(obj)) {
-        const found = searchForContent(value);
-        if (found) return found;
-      }
-    }
-    return '';
-  }
-
-  return searchForContent(response);
-}
-
-function extractMimeType(response: any): string {
-  function search(obj: any): string {
-    if (typeof obj === 'string' && obj.startsWith('text/')) {
-      return obj;
-    }
-    if (Array.isArray(obj)) {
-      for (const item of obj) {
-        const found = search(item);
-        if (found) return found;
-      }
-    }
-    return '';
-  }
-  return search(response) || 'text/plain';
-}
-
-function extractSize(response: any): string {
-  // Size is usually a numeric string in the response
-  function search(obj: any): string {
-    if (typeof obj === 'string' && /^\d+$/.test(obj) && obj.length < 10) {
-      return obj;
-    }
-    if (Array.isArray(obj)) {
-      for (const item of obj) {
-        const found = search(item);
-        if (found) return found;
-      }
-    }
-    return '';
-  }
-  return search(response) || '0';
+  const mimeType = file[1][0];
+  return { content, mimeType, size };
 }
 
 /**
