@@ -16,7 +16,7 @@ A Model Context Protocol (MCP) server for searching and browsing Android source 
 ## Features
 
 - **Code Search**: Search through Android source code with regex support
-- **File Content**: Retrieve full source file contents
+- **File Content**: Retrieve source files with long licenses summarized to save tokens; full original text is available on request
 - **Symbol Suggestions**: Get autocomplete suggestions for classes, methods, files
 - **Multiple Projects**: Search across Android, AndroidX, Android Studio, and LLVM projects
 
@@ -68,10 +68,11 @@ Search for code in Android source repositories.
 | `project` | No | Filter by project: `android`, `androidx`, `android-studio`, `android-llvm` |
 | `pageSize` | No | Number of results (default: 10, max: 50) |
 | `contextLines` | No | Context lines around matches (default: 1) |
+| `includeLicense` | No | Include full license text in snippets (default: `false`) |
 
 ### get_file_content
 
-Get the full content of a source file.
+Get the content of a source file, with long licenses summarized by default.
 
 | Parameter | Required | Description |
 |---|---|---|
@@ -79,6 +80,23 @@ Get the full content of a source file.
 | `repository` | Yes | Repository path |
 | `branch` | Yes | Branch name |
 | `path` | Yes | File path |
+| `includeLicense` | No | Return the full original content, including licenses (default: `false`) |
+
+Recognized license headers of at least 400 characters and standalone `LICENSE` / `COPYING` documents are replaced with a notice such as:
+
+```text
+<ignore long Apache-2.0 license; lines 1-15>
+```
+
+Short notices (including SPDX identifiers), ordinary comments, and code are preserved. Search snippets keep their original line numbers; the notice identifies the omitted source lines. File size metadata refers to the original file.
+
+Source comments must match standard license boilerplate from SPDX license-list-data v3.27.0. Comments with extra documentation or customized terms stay visible; whitespace, comment markers, and original copyright holders may vary.
+
+Common Apache-2.0, MIT, BSD, ISC, GPL/LGPL/AGPL, MPL-2.0, and Unlicense boilerplate is recognized. Content that cannot be identified reliably is left unchanged.
+
+Versioned names such as `COPYING.MPL2` and `UNLICENSE` are supported. Documents are identified by their own license title or grant; documents that cannot be classified unambiguously stay visible.
+
+This also applies to `android://source?...` resources. Append `&includeLicense=true` to a resource URI to read the full original text.
 
 ### suggest_symbols
 
@@ -92,6 +110,10 @@ Get symbol suggestions for partial queries.
 ### list_projects
 
 List all available Android source projects.
+
+## Testing
+
+Run `npm test` for offline regression tests, or `npm run test:live` to test against the real Android Code Search backend. The live suite covers file tools, resources, and search snippets in both license modes. See the [sample matrix and recorded results](test/live/README.md).
 
 ## License
 
