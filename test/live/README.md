@@ -5,10 +5,10 @@
 ## 2026-11-29 修复验证
 
 - `npm test`：69 项离线回归通过，Node 20.3.0 下也通过；包含真实 streaming 层级、空/短/单行文件、内外层 HTTP 错误、缺失错误说明、multipart 前导 CRLF、参数边界、项目 scope、分页及同源传输协议。
-- 本次采集的原始响应回放：两页搜索、建议、空搜索和 Java 文件均通过；文件正文为 1898 字节。回放验证响应解析，不代替新的真实调用。
-- 直接 API 调用曾取得 1898 字节 Java 文件，以及 `kernel/superproject` 的 `common-android-mainline:build/kernel/init/__init__.py` 空文件（0 字节、`text/x-python`）。
+- 真实后端验收：31 项全部通过。`node --test test/live/contracts.test.mjs` 的 4 项覆盖空文件的工具与资源读取、项目过滤与两页搜索、符号建议和预期 HTTP 404；`node --test test/live/licenses.test.mjs` 的 27 项覆盖 19 个文件样本与 8 个搜索场景。两组测试均无失败、跳过或取消。
+- [27 项 license 样本的本次报告](results-2026-11-29.json)保存字符数、被省略行范围和运行时间；19 个文件样本另存原文 SHA-256 和 MIME。
 - 官网当前前端使用 `cs.android.com` 同源入口：搜索和建议为 batch，文件为直接传 HTTP headers 的 RPC。客户端已按真实浏览器请求更新，旧 clients6 地址和跨域 `$httpHeaders` 查询封装不再使用。
-- 完整 MCP live 验收尚未通过。Windows 浏览器可搜索和打开文件，Windows 与 WSL 的公网 IPv4 对照一致。同一 batch 请求在 Windows curl 曾返回 200；后续严格对照中两端均被 302 重定向至 Google 验证页，Linux Chrome 也出现过先 200、后 302。现象会随时间或请求上下文变化，不能据此认定两端出口不同。按用户判断，本轮不再继续调查网络信誉问题，具体触发原因仍未确认。
+- 早前曾出现 Google 验证页的 302/429；网络恢复后的本次验收未再出现。Windows 与 WSL 的公网 IPv4 对照一致，现有证据不能确定此前拦截的具体触发原因。
 
 以下保留上游 2026-09-14 的样本、结果和复现命令，数值属于该次历史运行。
 
@@ -18,7 +18,7 @@ This run connected the compiled MCP server over stdio to the real Android Code S
 
 Run: 2026-09-14T07:52:04.928Z to 2026-09-14T07:52:27.491Z. All **27 live tests passed**: 19 file samples and 8 search scenarios, making 92 MCP data requests. The offline suite also passed all 30 tests after the fixes.
 
-## Reproduce
+### Reproduce
 
 ```sh
 npm ci
@@ -33,7 +33,7 @@ CS_ANDROID_LIVE_REPORT=/tmp/cs-android-live-results.json npm run test:live
 
 [Exact queries, branches, paths, and expectations](cases.json) are defined in the sample configuration. They track named upstream branches; source changes can require updating the sample expectations. The [recorded JSON results](results-2026-09-14.json) include original SHA-256 hashes, resource URIs, MIME types, omission ranges, and timings.
 
-## File tools and resources
+### File tools and resources
 
 Every sample was read through `get_file_content` and `resources/read`, each with default compaction and with `includeLicense=true`. The tests verify matching tool/resource bodies, exact original content in both original modes, unchanged text outside the declared omission ranges, and matching original byte size and MIME metadata.
 
@@ -63,7 +63,7 @@ The samples cover Java, Kotlin, XML, Python, shell, C, C/C++ headers, and plain 
 
 Unknown licenses, multi-license inventories, short SPDX/MPL notices, and comments mixing documentation with licensing are deliberately retained in these samples.
 
-## Search responses
+### Search responses
 
 Both modes are checked against each other. Tests verify that source snippets actually exist, blank lines never render as `undefined`, omitted ranges match original line numbers, and every displayed line outside an omission is unchanged.
 
@@ -80,7 +80,7 @@ One explicit case allows file matches without snippets: the backend returned tha
 | search-code-lines | Source lines | 760 | 760 | 0 |
 | search-files-without-snippets | File matches only | 357 | 357 | 0 |
 
-## Issues found and fixed by the live run
+### Issues found and fixed by the live run
 
 - Blank search lines omit the protobuf `lineText` field. The API client now normalizes it to an empty string, preventing both `undefined` output and crashes during compaction.
 - CeCILL and the coreboot license inventory were being labeled as a referenced license. Classification now prefers a document's own title or opening grant and preserves unknown or ambiguous documents.
